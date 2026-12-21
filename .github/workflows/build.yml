@@ -102,6 +102,12 @@ jobs:
           grep -q '^CONFIG_CPU_IDLE_GOV_TEO=y$' out/.config
           echo "TEO governor: enabled in final config"
 
+          grep -q '^CONFIG_MTK_EAS_CTRL=y$' out/.config
+          grep -q '^CONFIG_MTK_SYSLIMITER=y$' out/.config
+          grep -q '^CONFIG_MTK_PERFMGR_TOUCH_BOOST=y$' out/.config
+          grep -q '^CONFIG_MTK_FPSGO_V3=y$' out/.config
+          echo "MTK FPSGO_V3/FBT configs: enabled in final config"
+
           echo "Kernel release:"
           make -s O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 kernelrelease \
             | tee out/kernelrelease.txt
@@ -116,6 +122,46 @@ jobs:
             LLVM=1 \
             LLVM_IAS=1 \
             2>&1 | tee build.log
+
+      - name: Verify FPSGO/FBT symbols
+        run: |
+          set -euxo pipefail
+          for sym in fpsgo_init fbt_cpu_init mtk_fstb_init init_utch \
+                     syslimiter_update_dfrc_fps syslimiter_update_fpsgo_state \
+                     update_eas_uclamp_min; do
+            grep -qE " [tT] ${sym}\$" out/System.map
+          done
+          echo "FPSGO/FBT/syslimiter symbols present in System.map"
+
+      - name: Package AnyKernel3 test zip
+        run: |
+          set -euxo pipefail
+          test -s out/arch/arm64/boot/Image.gz
+          gzip -t out/arch/arm64/boot/Image.gz
+
+          TEMPLATE_URL='https://github.com/Sujalnangla/CRIMSON-KERNEL-RUBYX/releases/download/v1.2.0/Crimson-ruby-1.2v.zip'
+          TEMPLATE_SHA256='9a89ee4398dfefddd13165b11e677a5e9853b91d3953822fec833fe3464b1c2a'
+          curl --fail --location --retry 3 "$TEMPLATE_URL" \
+            -o "$RUNNER_TEMP/ak3-template.zip"
+          echo "${TEMPLATE_SHA256}  $RUNNER_TEMP/ak3-template.zip" \
+            | sha256sum -c -
+
+          mkdir -p "$RUNNER_TEMP/ak3-overlay" "$RUNNER_TEMP/ak3-verify"
+          cp "$RUNNER_TEMP/ak3-template.zip" out/Crimson-ruby-1.2.0-FPSGO-test.zip
+          unzip -q "$RUNNER_TEMP/ak3-template.zip" \
+            -d "$RUNNER_TEMP/ak3-verify" Image.gz anykernel.sh
+          cp "$RUNNER_TEMP/ak3-verify/anykernel.sh" "$RUNNER_TEMP/ak3-overlay/anykernel.sh"
+          cp out/arch/arm64/boot/Image.gz "$RUNNER_TEMP/ak3-overlay/Image.gz"
+          sed -i 's|^kernel.string=.*|kernel.string=Crimson Ruby 1.2.0 - FPSGO/FBT kernel test|' \
+            "$RUNNER_TEMP/ak3-overlay/anykernel.sh"
+
+          (cd "$RUNNER_TEMP/ak3-overlay" && \
+            zip -q -u "$GITHUB_WORKSPACE/out/Crimson-ruby-1.2.0-FPSGO-test.zip" Image.gz anykernel.sh)
+          unzip -t out/Crimson-ruby-1.2.0-FPSGO-test.zip >/dev/null
+          NEWHASH="$(sha256sum out/arch/arm64/boot/Image.gz | awk '{print $1}')"
+          ZIPHASH="$(unzip -p out/Crimson-ruby-1.2.0-FPSGO-test.zip Image.gz | sha256sum | awk '{print $1}')"
+          test "$NEWHASH" = "$ZIPHASH"
+          echo "AnyKernel3 test zip ready; Image.gz sha256: $NEWHASH"
 
       - name: Upload SELinux-kprobe isolation symbols
         if: always()
@@ -143,6 +189,7 @@ jobs:
             \( -name 'Image' -o -name 'Image.gz' -o \
                -name 'Image.gz-dtb' -o -name 'dtbo.img' \) \
             -print 2>/dev/null || true
+          ls -lh out/Crimson-ruby-1.2.0-FPSGO-test.zip 2>/dev/null || true
 
           echo "===== Build log tail ====="
           if [ -f build.log ]; then
@@ -159,6 +206,7 @@ jobs:
             out/arch/arm64/boot/Image
             out/arch/arm64/boot/Image.gz
             out/arch/arm64/boot/Image.gz-dtb
+            out/Crimson-ruby-1.2.0-FPSGO-test.zip
             out/.config
             out/kernelrelease.txt
             build.log
